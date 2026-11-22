@@ -155,6 +155,22 @@ function noticeAgeMin(s) {
 }
 
 /**
+ * 通知接口的失败文案。
+ *
+ * `code 0 登录错误,请重新登录` 是消息中心独有的拒绝方式（论坛侧同样的 cookie 仍然能读写），
+ * 原因是它只认 `Uauth`，而 uid/Pauth/nickname 只够论坛。原样打出来没人能联想到这点，
+ * 所以这个分支直接把「缺什么、怎么补」写进日志 —— 上一次排查就是在这里绕了半天。
+ */
+export function noticeFailText(j) {
+  const code = String(j?.code ?? '')
+  const msg = String(j?.msg || '')
+  if (code === '0' && /登录/.test(msg)) {
+    return code + ' ' + msg + '（消息中心只认 Uauth cookie：重新扫码登录，或手贴时把 uid/Pauth/Uauth/nickname 四条都贴全）'
+  }
+  return code + ' ' + msg
+}
+
+/**
  * 「回复我的」通知的 time 有两种写法：「11小时前」和「11-07」（月-日）。
  * 后者要拿当前日期才算出年龄 —— 只认相对时间的话，两周前的旧回复会被当成新的回一遍。
  * @returns {number|null} 分钟数；解析不了返回 null（调用方按「放行」处理，宁可多回一条也不静默丢）
@@ -321,7 +337,7 @@ export async function collect(cfg, { log = () => {}, seen = null } = {}) {
     } catch (e) {
       log('[atme] 通知读失败 ' + e.message)
     }
-    if (j && j.code !== 100) log('[atme] 通知读失败 ' + j.code + ' ' + (j.msg || ''))
+    if (j && j.code !== 100) log('[atme] 通知读失败 ' + noticeFailText(j))
     const all = (j && j.code === 100 ? j.result?.data || [] : [])
     const pick = all.filter((n) => {
       if (String(n.del_status) === '1') return false          // 内容已删，没正文也没楼层
@@ -382,7 +398,7 @@ export async function collect(cfg, { log = () => {}, seen = null } = {}) {
     } catch (e) {
       log('[replied] 通知读失败 ' + e.message)
     }
-    if (j && j.code !== 100) log('[replied] 通知读失败 ' + j.code + ' ' + (j.msg || ''))
+    if (j && j.code !== 100) log('[replied] 通知读失败 ' + noticeFailText(j))
     const all = (j && j.code === 100 ? j.result?.data || [] : [])
     const maxAge = Number(R.maxAgeMin)
     const pick = all.filter((n) => {

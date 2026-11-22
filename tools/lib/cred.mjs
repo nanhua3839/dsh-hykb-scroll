@@ -70,8 +70,28 @@ export function deriveCred(obj) {
   return { ...src, uid, nickname }
 }
 
+/**
+ * 写凭据时不许把 Uauth 写空。
+ *
+ * 消息中心（@我的 / 回复我的）只认 Uauth，论坛读写却只认 Pauth；手贴 Cookie 时
+ * 常见只贴 uid/Pauth/nickname 三条，old 代码于是把上一份可用的 Uauth 抹成空串 ——
+ * 之后通知链一直回 `code 0 登录错误`，而论坛侧看上去一切正常，很难联想到凭据写丢。
+ *
+ * 只在「同一份 Pauth」下沿用旧值：换号/重登后 Pauth 变了，旧 Uauth 属于另一个会话，
+ * 拼上去会直接 5003 异地登录，比缺 Uauth 更糟。
+ */
+export function keepUauth(file, obj) {
+  if (String(obj.Uauth || '').trim()) return obj
+  try {
+    const prev = JSON.parse(fs.readFileSync(file, 'utf8'))
+    const samePauth = String(prev.Pauth || '') === String(obj.Pauth || '')
+    if (samePauth && String(prev.Uauth || '').trim()) obj.Uauth = String(prev.Uauth).trim()
+  } catch {}
+  return obj
+}
+
 function writeCred(file, input) {
-  const obj = deriveCred(input)
+  const obj = keepUauth(file, deriveCred(input))
   const clean = (v) => String(v ?? '').replace(/[\r\n;\x00-\x1f\x7f]/g, '').trim()
   const data = { uid: clean(obj.uid), Pauth: clean(obj.Pauth), Uauth: clean(obj.Uauth), nickname: clean(obj.nickname), savedAt: new Date().toISOString() }
   const tmp = file + '.' + process.pid + '.tmp'
@@ -101,10 +121,27 @@ export function saveCredFor(accountId, input) {
   return writeCred(credentialsPath(id), input)
 }
 
+/**
+ * Cookie 值必须是 ASCII。
+ *
+ * fetch 按 ByteString 校验 header 值：只要有一个非 ASCII 字符，请求**还没出门**
+ * 就在本地抛 `Cannot convert argument to a ByteString … value of 30340`
+ * （30340 = 「的」；那个数字是该字符在 header 值里的偏移，随 Pauth 长度变化）。
+ * 昵称是唯一可能带中文的字段：平台下发 `nanhua%E7%9A%84大肥鱼` 这种半编码形态，
+ * deriveCred 会把它解成中文落盘（显示、标签都要可读），所以拼 header 时必须再转义。
+ *
+ * 只转义非 ASCII 与 `;`（cookie 分隔符），其余字节原样保留 —— Pauth 里的 `|`、`%`
+ * 已经是合法形态，二次编码会让服务端认不出票据。
+ */
+export function cookieValue(v) {
+  const esc = (ch) => { try { return encodeURIComponent(ch) } catch { return '' } }
+  return String(v ?? '').replace(/[^\x21-\x7E]|;/gu, esc)
+}
+
 /** 拼 Cookie 头 */
 export function cookieHeader(cred) {
   const c = cred || loadCred()
-  return FIELDS.filter((f) => c[f]).map((f) => f + '=' + c[f]).join('; ')
+  return FIELDS.filter((f) => c[f]).map((f) => f + '=' + cookieValue(c[f])).join('; ')
 }
 
 /** 写操作前检查：缺什么，返回数组 */
