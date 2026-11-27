@@ -16,6 +16,15 @@
 2026-11-22 13:17 线上从 0.5.0 升到 0.6.0，把当时手打在 `node_modules` 里的补丁全盖掉了。
 **只要重新装一次包，所有「改数据 + 改代码」的本地补丁都会消失**，所以修复必须落进源码。
 
+2026-11-27 实测本机安装形态变了：`~/.dsh/plugins/dsh-hykb-scroll` 与
+`~/.dsh/profiles/desktop/node_modules/dsh-hykb-scroll` 都是 **junction**，指回本工作区。
+所以「改源码 = 改线上」，但生效条件分两半：
+
+- **宿主侧**（`lib/index.js`、`tools/**`）：插件在进程启动时 `import` 一次 → 必须重载插件 / 重启 `dsh web`；
+- **设置页半边**（`lib/client.js`）：随页面加载注入 → 刷新页面即可。
+
+先用 `Get-Item <路径> | Select-Object LinkType,Target` 确认真实形态，别照着旧结论假设。
+
 ## 1. 通知读失败（@我的 / 回复我的 永远 0 命中）
 
 两个独立根因，必须分开验：
@@ -74,3 +83,24 @@ PLUGIN_DIR=~/.dsh/profiles/web/node_modules/dsh-hykb-scroll node tools/test-writ
 3. **别拿写接口试错**：`replyOperate` / `commentOperate` 会真的发出去，还有写额度与冷却。
 4. **别为了「修好」调低 `risk.readDaily` 守卫**：额度用尽不是 bug。
 5. **别只改源码就宣布修好**：线上跑的是 `node_modules` 那份。
+
+## 6. 掩码回传把真密钥覆盖成一串点（2026-11-27）
+
+**症状**：判官密钥明明填过，设置页却一直显示 8 个点；真去用它时接口报 401，
+打开 `~/.hykb-ai/judge-key` 里面是 `••••••••`。
+
+**根因**：GET `/dsh-hykb/api/settings` 把密钥回显成掩码，设置页**整份配置回写**，
+而 `POST /settings` 只对 `ai.apiKey` 做了「掩码 = 没改」的判断，`ai.judge.apiKey` 没做 ——
+`writeConfig()` 见到非空字符串就 `saveJudgeKey(掩码)`，真密钥被覆盖。
+
+**修法**（别再退回旧写法）：
+
+- 判断一律用 `isMask(v)`（`/^•+$/`），不要跟字面量 `'••••••••'` 比 ——
+  掩码长度现在是**真实密钥长度**（`maskOf()`），字面量比较必然漏。
+- 三处密钥都要过一道：`ai.apiKey` / `ai.judge.apiKey` / `safety.maskword.key`；中转站那张 `keys` 表同理。
+- 掩码或空串 = 不改；要换密钥就填新的。
+- 回归测试：`tests/mask-length.test.mjs`（含「掩码回传后 judge-key 不变」这条）。
+
+**同类坑**：以后凡是新增一个「存在独立文件里、GET 回显成掩码」的密钥字段，必须同时加进这条判断，
+否则下一次「整份配置回写」就会把它覆盖掉。
+

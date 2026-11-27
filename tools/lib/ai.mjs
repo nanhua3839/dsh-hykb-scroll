@@ -33,8 +33,9 @@ export function aiEndpoint(baseUrl) {
 }
 
 /**
- * 密钥必须是纯 ASCII。设置页把已存的密钥回显成掩码 '••••••••'，前端一旦把它原样 POST 回来，
- * 拼进 Authorization 会让 fetch 抛 "Cannot convert argument to a ByteString"（报的是字符下标，看不出病因）。
+ * 密钥必须是纯 ASCII。设置页把已存的密钥回显成一串掩码点（点数 = 真实密钥长度），
+ * 前端一旦把它原样 POST 回来，拼进 Authorization 会让 fetch 抛
+ * "Cannot convert argument to a ByteString"（报的是字符下标，看不出病因）。
  * 出网前先查一遍，换成一句人话。
  * @returns {string} 去掉首尾空白的密钥
  * @throws 含非 ASCII 字符（多半是掩码被当成真密钥）

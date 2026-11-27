@@ -323,3 +323,28 @@ test('互动卡：主动 / 被动 / 名单 三段都在，只有「发帖」是�
   assert.equal(sws.filter((n) => n.props.disabled === true).length, 1, '只有「发帖」该是只读的')
 })
 
+test('接上 AI 卡里有「从 DSH 一键填入」这一行，且不把密钥画到页面上', async () => {
+  const D = await defaults()
+  // 掩码长度跟着真实密钥走：这里塞一把 35 位的，页面只应看到点数，看不到明文
+  const SECRET = 'sk-' + 'x'.repeat(32)
+  D.ai = { ...(D.ai || {}), baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-flash', apiKey: '•'.repeat(SECRET.length) }
+  const status = { ok: true, credentials: { present: true, uid: '1', nickname: 'n', hasPauth: true }, aiReady: true, traffic: { readHour: 0, readDay: 0, writeHour: 0, writeDay: 0 }, listen: { running: false }, browse: { enabled: true, hasSession: true } }
+  const { mod, React } = await loadClient({ 0: D, 1: status })
+  React.__reset()
+  const tree = expand(React.createElement(mod.HykbScrollSection, {}))
+  const card = collect(tree, (n) => n.props && n.props.className === 'hks-card' && n.props['data-hks-sec'] === 'ai')[0]
+  assert.ok(card, '接上 AI 卡没渲染出来')
+  const all = texts(card).join(' ')
+  assert.ok(all.includes('从 DSH 一键填入'), '缺「从 DSH 一键填入」这一行')
+  // 静态渲染里 useEffect 不会跑，所以停在「正在读」这一态 —— 有个明确的加载态，不是空白
+  assert.ok(all.includes('正在读 DSH 配置') || all.includes('没在 DSH 里读到'), '缺加载态 / 空态提示')
+
+  // 密钥输入框的值必须是纯点串，且点数 = 真实长度
+  const inputs = collect(card, (n) => n.type === 'input' && n.props && n.props.type === 'password')
+  assert.ok(inputs.length >= 1, 'AI 卡里应该至少有一个密钥输入框')
+  const keyBox = inputs.find((n) => String(n.props.value || '').startsWith('•'))
+  assert.ok(keyBox, '主密钥输入框里应该放掩码')
+  assert.equal(String(keyBox.props.value).length, SECRET.length, '掩码点数应等于真实密钥长度')
+  assert.ok(!all.includes(SECRET), '明文密钥漏进页面文本了')
+})
+

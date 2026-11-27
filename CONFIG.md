@@ -32,7 +32,7 @@
 | 1 | 已登录：`credentials.json` 里有 `uid` + `Pauth` | `tick()` 在入口就返回，日志写「写权限缺失…本轮只登记不发送」，`stats.blocked='no-pauth'`（`watch.mjs:213-220`） | 设置页扫一次码；**不用手填**，扫码成功时宿主自动写 `self`（`lib/index.js:352`、`index.js:381`） |
 | 2 | `listen.enabled = true` | 宿主调度器起不来；即使起来了 `tick()` 也会立刻自己停车（`lib/index.js:454-459`） | 设置页「自动回帖」开关，或模式卡「只回 @」 |
 | 3 | 至少一个**能出候选**的源：`atme` 开着（默认开），或板块/帖子源里有非空清单 | `collect()` 返回 0 条候选，`stats.scanned=0`，什么都不发生 | 见第 2 节 |
-| 4 | AI 三项齐全：`ai.baseUrl` + `ai.model` + `ai.apiKey` | 命中 @ 也发不出去：`ai.mjs:29-34` 直接 throw，`watch.mjs:288` 吞掉后 `continue`，日志一行 `[ai] AI 未配置…` | 设置页「接上 AI」 |
+| 4 | AI 三项齐全：`ai.baseUrl` + `ai.model` + `ai.apiKey` | 命中 @ 也发不出去：`ai.mjs:29-34` 直接 throw，`watch.mjs:288` 吞掉后 `continue`，日志一行 `[ai] AI 未配置…` | 设置页「接上 AI」（或点它的「从 DSH 一键填入」，见 9.4） |
 | 5 | 那一轮扫到的那条内容里，**确实 @ 了她** | `matchTrigger` 不命中 → `skip 'no-trigger'`（`watch.mjs` `evaluate()`） | 别人发的帖子/楼层/楼中楼；**`atme` 源不需要这一条**，平台的通知本身就是「有人 @ 了你」 |
 
 另外两个容易漏的：
@@ -410,12 +410,48 @@ if (!isNotice && (L.at.items || []).length && !L.at.items.some((x) => String(x.i
 | 快爆敏感词检测密钥（配置里只留空字符串） | `~/.hykb-ai/maskword-key` |
 | 写操作审计 / 运行日志（全局共用） | `~/.hykb-ai/audit.jsonl`、`activity.jsonl` |
 | 日报 | `~/.dsh/hykb-work/digest-<YYYY-MM-DD>.md` |
+| （**只读**）DSH 自己的模型线路与密钥 | `~/.dsh/profiles/<profile>/{cordis.yml,cordis.patch.yml}`、`~/.dsh/.credentials.yaml` —— 「一键添加 DSH 配置」读它们，见 9.4 |
 
 改造前的单号布局（`~/.hykb-ai/credentials.json` + 根目录那堆台账 + `persona.md`）**第一次启动会被复制成新布局，原件一个都不删**，
 可以随时回退：删掉 `active-account` 就回到"一个号"的老行为。迁移幂等，失败原因在 `/api/status.migration`。
 
 密钥永不出现在配置文件里：`config.mjs:150-156` 写入时把 `ai.apiKey` 搬去 `ai-key`；
-设置页读回来只有 `sk-…` 掩码，**掩码原样提交 = 不改密钥**（`lib/index.js:199-200, 222-223, 262`）。
+设置页读回来只有掩码，**掩码原样提交 = 不改密钥，空串也 = 不改密钥**（`lib/index.js` 的 `isMask()` 与三处判断）。
+
+掩码的点数 = 真实密钥的字符数（`maskOf()`：`'•'.repeat(密钥长度)`，上限 128）。
+以前固定回 `'••••••••'`，35 位的密钥也只显示 8 个点，看不出来存进去的是不是自己填的那把；
+现在输入框里几个点就是几个字符。三处密钥（主线路 / 判官 / 平台预检）都是这个口径，中转站只显示「已保存」。
+顺带修掉一个老 bug：判官密钥以前会把 GET 回的掩码当成新密钥写进 `judge-key`，真密钥被一串点覆盖。
+
+---
+
+## 9.4 一键从 DSH 取请求地址与密钥
+
+设置页「接上 AI」卡里的 **「从 DSH 一键填入」** 读的是 DSH 自己的配置（**只读，不写 DSH 的任何文件**）：
+
+| 读什么 | 用途 |
+| --- | --- |
+| `~/.dsh/profiles/<profile>/cordis.yml`、`cordis.patch.yml` | `providers:` 里每条的 `baseURL` / `apiKeyEnv` / `api` / `models`；`agent-default-model` 的 `provider` + `model` 决定谁是「默认线路」 |
+| `~/.dsh/.credentials.yaml` | `refs:` 把 `apiKeyEnv` 解析成真密钥（`DEEPSEEK_API_KEY` 等） |
+| —（合成） | DSH 内置 DeepSeek 不在 `providers` 里：额外补一条 `deepseek-official`（`https://api.deepseek.com/v1` + `refs.DEEPSEEK_API_KEY` + 默认模型） |
+
+接口（都在 `/dsh-hykb/api/` 下，只信任 loopback / 宿主 connection）：
+
+| 方法与路由 | 作用 |
+| --- | --- |
+| `GET /dsh` | 列出候选线路：`{ id, label, baseUrl, api, chatCompat, model, hasKey, keyLen, isDefault, blocked, source }` + `current`（本页现在填的地址 / 模型 / 密钥位数）。**不含密钥真值** |
+| `POST /dsh` `{action:'scan'}` | 同上，用来刷新清单 |
+| `POST /dsh` `{action:'add', id, target:'main'}` | 把那条线路的地址 / 模型 / 密钥写进本插件配置与 `ai-key`，并把 `ai.activeRelay` 拨回 `direct` |
+| `POST /dsh` `{action:'add', id, target:'relay'}` | 加成一条中转站（`id = dsh-<线路 id>`，撞名加序号，上限 12 条），密钥进 `relay-keys.json`，不动主线路 |
+
+口径：
+
+- **密钥不进 HTTP**：服务端从 DSH 凭据库读出来直接落盘，响应里只有 `summary`（含「密钥 N 位」）与掩码长度。
+- **破甲模型同一条闸**：`safety.modelVerdict` 命中即 400，候选在清单里标 `blocked: true` 且按钮灰掉。
+- `api` 不是 chat 兼容的线路照样能填，但响应带 `warn`（DSH 里走 `openai-responses` 的那种），
+  填完点卡片里的「拉取模型列表」即可当场验证通不通。
+- 没密钥 / 没模型 / 地址非法 / id 不存在 → 400 或 404，**不写半份配置**（`ai-key` 与配置文件都不动）。
+- 读不到候选时界面只显示一句「没在 DSH 里读到带密钥的模型线路」，手动填仍然照旧可用。
 
 ---
 
