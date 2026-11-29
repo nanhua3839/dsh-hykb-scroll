@@ -101,7 +101,9 @@ test('/cookie 的 Pauth 第 1 段不是数字时明确报错，不落盘', async
     await route.handler(postReq({ Pauth: 'not-a-uid|x|y' }), res)
     assert.equal(res.out.code, 400)
     assert.match(JSON.parse(res.out.body).error, /Pauth/)
-    assert.equal(fs.readFileSync(file, 'utf8'), backup, '拒绝时不得改凭据文件')
+    // 本机没登录过时这个文件根本不存在，backup 为 null；此时「不得落盘」= 现在也不该有
+    if (backup === null) assert.equal(fs.existsSync(file), false, '拒绝时不得新建凭据文件')
+    else assert.equal(fs.readFileSync(file, 'utf8'), backup, '拒绝时不得改凭据文件')
   } finally {
     if (backup === null) { try { fs.unlinkSync(file) } catch {} }
     else fs.writeFileSync(file, backup)

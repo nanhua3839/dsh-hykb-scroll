@@ -110,12 +110,11 @@ const ME = { uid: '41227777', nickname: 'nanhua' }
 const F = () => ({ allowUsers: [], denyUsers: [], allowForums: [], denyForums: [], allowTopics: [], denyTopics: [] })
 const watchCfg = (safety = {}) => ({
   listen: {
-    allDay: true, oncePerPerson: false, triggerMode: 'both', maxTopicsPerTick: 6, maxRepliesPerTick: 3,
+    allDay: true, oncePerPerson: false, maxTopicsPerTick: 6, maxRepliesPerTick: 3,
     forum: { enabled: false, items: [], ...F() },
     topic: { enabled: false, items: [], floors: true, comments: true, ...F() },
     atme: { enabled: false, ...F() },
     replies: { enabled: true, onFloor: true, onComment: true, onPost: false, maxAgeMin: 720, ...F() },
-    scanMine: { enabled: false, maxTopicsPerTick: 2 },
     at: { enabled: false, items: [], forums: [], ...F() },
   },
   owner: { uid: '11111', name: '大号' },

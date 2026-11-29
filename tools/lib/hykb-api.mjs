@@ -225,14 +225,39 @@ export const LOGIN_HDR = {
   'x-requested-with': 'XMLHttpRequest',
 }
 
-/** 取登录二维码内容（AUTH:xxx） */
-export async function qrCreate() {
-  const res = await fetch(LOGIN + '?ac=QRcodeCreate&appId=web', withTimeout({
-    method: 'POST',
-    headers: { ...LOGIN_HDR, 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8' },
-    body: 'r=' + Math.random(),
-  }))
-  return qrAbsorb(res)
+/**
+ * 平台限流码。短时间内连点「重新获取」就会撞到它：
+ * 实测连续 6 次取码成功，第 7 次起全部回 2003，约 50 秒后才恢复。
+ */
+export const QR_BUSY_CODE = 2003
+
+/** 把二维码接口的回包翻成人话；未知码保留原文，方便排查。 */
+export function qrErrorText(data) {
+  if (data?.code === QR_BUSY_CODE) {
+    return '取二维码太频繁，被平台限流了（操作太繁忙）：等 1 分钟左右再点「重新获取」'
+  }
+  return '取二维码失败：' + JSON.stringify(data).slice(0, 200)
+}
+
+/**
+ * 取登录二维码内容（AUTH:xxx）。
+ *
+ * 默认不重试：2003 是约 50 秒的锁窗，3 秒级的重试打在窗口里只会多占风控额度、
+ * 把恢复时间往后推。真要重试的调用方自己传 delayMs（得大于锁窗才有意义）。
+ */
+export async function qrCreate({ retries = 0, delayMs = 3000 } = {}) {
+  let last = null
+  for (let i = 0; i <= retries; i++) {
+    if (i > 0) await new Promise((r) => setTimeout(r, delayMs))
+    const res = await fetch(LOGIN + '?ac=QRcodeCreate&appId=web', withTimeout({
+      method: 'POST',
+      headers: { ...LOGIN_HDR, 'content-type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+      body: 'r=' + Math.random(),
+    }))
+    last = await qrAbsorb(res)
+    if (last.data?.code !== QR_BUSY_CODE) return last
+  }
+  return last
 }
 
 /** 轮询扫码状态。返回 { json, cookies } */

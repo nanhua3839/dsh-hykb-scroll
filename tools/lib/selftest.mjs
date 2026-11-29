@@ -81,17 +81,21 @@ export async function runSelfTest(cfg, { load, host = {} } = {}) {
     await step('@ 识别', async () => {
       const name = me.nickname || '测试号'
       const uid = me.uid || '1'
-      const a = trig.matchTrigger('你好 @' + name + ' 帮看下', { uid, nickname: name }, 'both')
-      const b = trig.matchTrigger('今天天气不错', { uid, nickname: name }, 'both')
-      if (!a.hit) return { level: 'fail', detail: '正文里的「@' + name + '」没认出来' }
+      // 只认富文本真 @（<kb-contact>）：纯文本「@昵称」那条兜底已下线，不再作为探针。
+      const a = trig.matchTrigger('<kb-contact data-id="' + uid + '">' + name + '</kb-contact> 帮看下', { uid, nickname: name })
+      const b = trig.matchTrigger('今天天气不错', { uid, nickname: name })
+      if (!a.hit) return { level: 'fail', detail: '富文本真 @ 没认出来（data-id=' + uid + '）' }
       if (b.hit) return { level: 'fail', detail: '没 @ 的内容被误认成 @' }
-      return { detail: '能认出「@' + name + '」' + (me.nickname ? '' : '（还没拿到昵称，用占位名测的）') }
+      const plain = trig.matchTrigger('你好 @' + name + ' 帮看下', { uid, nickname: name })
+      if (plain.hit) return { level: 'fail', detail: '纯文本「@' + name + '」不该再算触发' }
+      return { detail: '能认出富文本真 @' + (me.nickname ? '' : '（还没拿到昵称，用占位名测的）') }
     })
 
     let aiOk = false
     await step('AI 接口', async () => {
       if (!ai.aiReady()) return { level: 'fail', detail: '还没接 AI（去 ② 填地址、模型、密钥）' }
-      const t = await ai.chat([{ role: 'user', content: '只回复两个字：收到' }], { maxTokens: 8, temperature: 0 })
+      // 64 而不是 8：推理模型要先写思维链，8 个 token 撑不到正文（兜底重试见 ai.mjs 的 chatOnce）
+      const t = await ai.chat([{ role: 'user', content: '只回复两个字：收到' }], { maxTokens: 64, temperature: 0 })
       aiOk = true
       return { detail: '能回话：' + String(t).slice(0, 20) }
     })

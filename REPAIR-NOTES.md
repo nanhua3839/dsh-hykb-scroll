@@ -104,3 +104,53 @@ PLUGIN_DIR=~/.dsh/profiles/web/node_modules/dsh-hykb-scroll node tools/test-writ
 **同类坑**：以后凡是新增一个「存在独立文件里、GET 回显成掩码」的密钥字段，必须同时加进这条判断，
 否则下一次「整份配置回写」就会把它覆盖掉。
 
+## 7. 取二维码「操作太繁忙」（2003，2026-11-27）
+
+**症状**：设置页点「扫码登录」弹 `取二维码失败：{"code":2003,"msg":"操作太繁忙","result":[]}`。
+
+**根因**：不是登录态坏、也不是 cookie 问题 —— 是 **平台对 `QRcodeCreate` 有硬限流**。
+实测：连续取码第 1–6 次全是 `code:100`，第 7 次起全部 `2003`，**约 50 秒后才恢复**。
+所以触发条件就是「连着点了几次重新获取」，而旧代码既没有冷却也没有退避，
+一撞上就把平台原始回包直接拼成错误文案甩给界面。
+
+**修法**（`tools/lib/hykb-api.mjs`）：
+
+| 位置 | 做法 |
+| - | - |
+| `qrCreate()` | **默认不重试**（锁窗约 50 秒，3 秒级重试打在窗口里纯属浪费）。`retries`/`delayMs` 留给调用方显式传，且间隔必须大于锁窗 |
+| `qrErrorText()` | 2003 翻成「太频繁，等 1 分钟左右再点」；未知码保留原文方便排查 |
+| `/auth/qr/start` | 5 秒取码冷却（`QR_START_GAP_MS`），冷却内回 429 且**不发请求**；错误文案统一走 `qrErrorText` |
+| `tools/lib/login.mjs` | CLI 的 `login` 同一个 `qrErrorText`，两条入口文案不分叉 |
+
+**别再做的事**：不要靠「多重试几次」解决 2003 —— 限流窗口约 50 秒，
+退避超过这个窗口才有意义，狂重试只会把恢复时间往后推。要连扫几个号，就隔开 1 分钟。
+
+**回归测试**：`node --test tests/qr-busy.test.mjs`（6 条：重试边界 / 非 2003 不重试 / 文案 / 路由 503 / 路由 429 冷却）。
+## 8. 自检「AI 接口」报「AI 返回空内容」（2026-11-28）
+
+**症状**：一键自检里「AI 接口」一栏红着，detail 是
+
+`直连：AI 返回空内容：{"id":"…","model":"deepseek-flash","choices":[{"message":{"content":"","reasoning_content":"我们需要回答用户。用户要求「只"},"finish_reason":"length"}]}`
+
+爬帖/回帖本身是正常的（同一时间日志里还有「回复了一条评论」），所以不是线路坏、不是密钥错。
+
+**根因**：**推理模型把 max_tokens 全花在思维链上**。自检那一步写死 `maxTokens: 8`，
+`deepseek-flash` 先写 `reasoning_content`，8 个 token 连一句思维链都写不完，
+正文 `content` 为空、`finish_reason: "length"` —— `chatOnce` 见 content 为空就抛「AI 返回空内容」，
+把一条好线路判死。同类现场：`digest.mjs` 的点赞判定也是 `maxTokens: 8`，推理模型下必然空。
+
+**修法**（别退回旧写法）：
+
+| 位置 | 做法 |
+| - | - |
+| `ai.mjs` `postOnce()` | 只发一次请求；content 为空且 `finish_reason==='length'` 时抛带 `emptyContent`/`finishReason` 的错误 |
+| `ai.mjs` `chatOnce()` | 上面这个错误 → 预算提到 `max(64, 原值×4)`（上限 2000）**重发一次**；不是截断就照旧抛 |
+| 极小预算的调用点 | `selftest.mjs` 与 `digest.mjs` 的 8 → 64 |
+
+- 只重发一次、只在 `length` 截断时重发：非推理模型不会因为这条多花一个 token，真被截断也不会死循环。
+- 空内容 ≠ 拒答：`refusal` 仍走 `safetyBlocked`，不参与重发。
+
+**回归测试**：`node --test tests/ai-budget.test.mjs`（3 条：截断→重发拿到正文 / 非截断不重发 / 预算已够仍截断也不死循环）。
+
+
+

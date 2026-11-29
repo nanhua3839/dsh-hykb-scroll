@@ -42,7 +42,7 @@ test('字号只用这套刻度：10 / 11 / 11.5 / 12 / 13 / 14 / 15', () => {
 })
 
 test('同一语义用同一档：列表项标题统一 13px/600', () => {
-  for (const sel of ['.hks-accl-n', '.hks-mode>b', '.hks-relay-h>b', '.hks-region-h']) {
+  for (const sel of ['.hks-accl-n', '.hks-bk-n', '.hks-relay-h>b', '.hks-region-h']) {
     const rules = css.split('\n').filter((l) => l.includes(sel + '{'))
     assert.ok(rules.length >= 1, '找不到规则：' + sel)
     assert.ok(rules.some((r) => /font-size:13px/.test(r)), sel + ' 的字号不是 13px')

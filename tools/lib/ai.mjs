@@ -268,7 +268,8 @@ export function safetyCheckFor(line, cfg) {
 let lastSafety = null
 export function takeLastSafety() { const v = lastSafety; lastSafety = null; return v }
 
-async function chatOnce(line, messages, { temperature, maxTokens, cfg } = {}) {
+/** 真发一次请求，不做重试决策（重试在下面的 chatOnce）。 */
+async function postOnce(line, messages, { temperature, maxTokens, cfg } = {}) {
   const ai = cfg?.ai || {}
   const url = aiEndpoint(line.baseUrl) + '/chat/completions'
   const level = safetyCheckFor(line, cfg)
@@ -326,10 +327,33 @@ async function chatOnce(line, messages, { temperature, maxTokens, cfg } = {}) {
       e.safetyBlocked = true
       throw e
     }
-    throw new Error('AI 返回空内容：' + JSON.stringify(data).slice(0, 300))
+    const e = new Error('AI 返回空内容：' + JSON.stringify(data).slice(0, 300))
+    e.emptyContent = true
+    e.finishReason = String(data.choices?.[0]?.finish_reason || '')
+    throw e
   }
   lastSafety = meta
   return content.trim()
+}
+
+/**
+ * 推理模型（deepseek-flash / reasoner 这类）会先写满 reasoning_content 再落正文。
+ * max_tokens 给得太小（历史上几处写死 8 / 200）时，预算全被思维链吃掉，
+ * content 空、finish_reason=length —— 看着像「模型哑了」，其实是「预算不够写正文」。
+ * 这种情况加一次预算重发：只重发一次，且只在确实是 length 截断时才做。
+ */
+const BUDGET_RETRY_MAX = 2000
+
+async function chatOnce(line, messages, opts = {}) {
+  const first = opts.maxTokens ?? opts.cfg?.ai?.maxTokens ?? 800
+  try {
+    return await postOnce(line, messages, opts)
+  } catch (e) {
+    if (!e?.emptyContent || e.finishReason !== 'length') throw e
+    const next = Math.min(BUDGET_RETRY_MAX, Math.max(64, first * 4))
+    if (next <= first) throw e
+    return postOnce(line, messages, { ...opts, maxTokens: next })
+  }
 }
 
 /**

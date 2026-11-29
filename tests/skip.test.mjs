@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { skipRule, flagsOf, evaluate } from '../tools/lib/watch.mjs'
 import { timeMs } from '../tools/lib/browse.mjs'
 
-const cfgWith = (skip) => ({ listen: { skip, triggerMode: 'both', at: { enabled: true }, atme: { enabled: true } } })
+const cfgWith = (skip) => ({ listen: { skip, at: { enabled: true }, atme: { enabled: true } } })
 const ALL_ON = { essence: true, official: true, contribution: true, officialAllow: [], officialDeny: [] }
 
 test('flagsOf 认四个标记和三个时间', () => {
@@ -40,11 +40,11 @@ test('官方白名单点名放行，黑名单压过白名单', () => {
 test('evaluate 里创作内容走 skip，连触发词都不看', () => {
   const cfg = cfgWith(ALL_ON)
   const me = { uid: 'me', nickname: '大肥鱼' }
-  const cand = { source: 'forum', kind: 'topic', topicId: '1', uid: 'u2', nickname: 'n2', content: '@大肥鱼 你看看', isEssence: true }
+  const cand = { source: 'forum', kind: 'topic', topicId: '1', uid: 'u2', nickname: 'n2', content: '<kb-contact data-id="me"/>你看看', isEssence: true }
   assert.deepEqual(evaluate(cfg, cand, me), { action: 'skip', why: 'essence' })
   // 官方内容同一个结论
   assert.equal(evaluate(cfg, { ...cand, isEssence: false, isOfficial: true }, me).why, 'official')
-  // 关掉开关后回到正常判定：正文里 @ 了她 → 走 at 放行（说明确实不再被精华那条拦）
+  // 关掉开关后回到正常判定：正文里富文本 @ 了她 → 走 at 放行（说明确实不再被精华那条拦）
   assert.equal(evaluate(cfgWith({ ...ALL_ON, essence: false }), cand, me).why, 'at')
 })
 

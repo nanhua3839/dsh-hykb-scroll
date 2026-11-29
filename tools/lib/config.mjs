@@ -94,9 +94,6 @@ export const DEFAULTS = {
     allDay: true,
     windows: [{ start: '08:00', end: '24:00' }],
     oncePerPerson: true,
-    // @ 触发口径：'both' 全都认 / 'rich' 只认真 @（要互相关注）/ 'plain' 只认正文「@昵称」
-    // 平台只有互相关注才发得出真 @，所以默认两条都认，谁 @ 都接得住。
-    triggerMode: 'both',
     maxTopicsPerTick: 6,
     maxRepliesPerTick: 3,   // 一轮最多回几条：防止一次扫描把整帖的 @ 全回一遍
 
@@ -144,14 +141,6 @@ export const DEFAULTS = {
       onPost: false,          // 101 回复你的帖子
       maxAgeMin: 720,         // 只处理这么久以内的通知（通知里的 time 是人话，解析不了就放行）
       ...FILTER(),
-    },
-
-    // ⑥ 假 @（纯文本「@昵称」）：平台不为它发任何通知，只能扫帖子正文。
-    //    scanMine 自动收录「我发过的帖 + 我回过帖的帖」，每轮按游标轮转读几帖，
-    //    只占读额度、不花 token。手动填的监听帖/板块照旧生效（topic / at 两个源）。
-    scanMine: {
-      enabled: true,
-      maxTopicsPerTick: 2,
     },
 
     // ④ 有人 @ 我：在上面三个源扫到的内容里找 @，也支持单独指定范围
@@ -494,6 +483,8 @@ export function activePersona(cfg = config()) {
 export function config() {
   const raw = migrateKey(readRaw())
   const c = merge(DEFAULTS, raw)
+  // 老配置里退休的 listen 键（纯文本 @ 那套）在这里丢掉：只认 DEFAULTS 里还在的键。
+  if (isObj(c.listen)) for (const k of Object.keys(c.listen)) if (!Object.hasOwn(DEFAULTS.listen, k)) delete c.listen[k]
   if (!c.ai) c.ai = { ...DEFAULTS.ai }
   // 配置里没有就走独立密钥文件；两边都认，配置里优先（迁移后会恒为空）。
   if (!c.ai.apiKey) c.ai.apiKey = loadAiKey()

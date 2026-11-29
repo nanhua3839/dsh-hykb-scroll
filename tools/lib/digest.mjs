@@ -141,7 +141,8 @@ export async function runLikes(cfg, picks, { seen, dryRun = false, log = () => {
         if (!vg.ok) { log('[like] 判官不发 ' + it.id + '（' + vg.why + '）'); continue }
         go = true
       } else {
-        try { go = parseJudge(await chat(judgePrompt(it), { maxTokens: 8, temperature: 0 })) }
+        // 别给 8 个 token：推理模型会把预算全花在思维链上，正文一个字都不剩（finish_reason=length）。
+        try { go = parseJudge(await chat(judgePrompt(it), { maxTokens: 64, temperature: 0 })) }
         catch (e) { log('[like] 判定失败，跳过 ' + it.id + '：' + e.message); continue }
       }
     }

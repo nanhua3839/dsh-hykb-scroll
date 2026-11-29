@@ -229,3 +229,91 @@ GET  /plugin/state?since=0  → 同一个 kv 数组（客户端只挑 backup.* /
 - 「先关着」/ 云同步里的「关闭」→ `askOffline`：
   「已开启云同步功能，双设备启用时无需关闭。请问是否关闭？」[下线该设备] [下线双端设备]。
 - 弹窗是自绘的（`AskDialog`），点遮罩 / Esc = 取消；主机与未登录不弹。
+
+## 8. v5 追加：独立运行（云端连不上时主机不停机）
+
+**目标**：云端连不上时，本机不能陪着停机 —— 回帖 / 刷帖是本机在干活。
+独立运行 = **不等租约、照常跑**，但**云同步一轮都不少**（每轮照常探一次，用来发现恢复），
+**登录态与云同步功能一个字节都不动**（令牌只有 `/cloud/logout` 能清）。
+
+### 8.0 为什么要有第三条路
+
+原来是两条：登录后只有持租约的那台跑（`running() = !loggedIn() || mine`）。云端连不上时
+拿不到租约 → 待命的那台一直待命，等于陪着云端一起停摆。独立运行是第三条：
+`running() = !loggedIn() || mine || standalone.on`。
+
+### 8.1 设备文件（`~/.hykb-ai/plugin-device.json` 追加两键，其余原样）
+
+```
+standalone: { on:boolean, since:number, reason:'auto'|'manual' }   // 缺省 on:false
+conflict:   { pending:boolean, at:number, localCount:number, remoteCount:number, pendingKv:{} }
+```
+
+- 落在设备文件而不是内存：重启 / 换进程之后「我在独立运行」这件事必须还记得住。
+- `role`（主机 / 副机 / 关闭）与独立运行**正交**：独立运行不改 `role` 一个字节。
+- pendingKv 形如 path -> {v, t}，是「钉住的本地改动」，只在 /cloud/conflict 里用，GET /cloud 只报条数。
+
+### 8.2 进出时机
+
+| 进场 | 条件 |
+|---|---|
+| 自动 | `reconcile()` 连续失败 `STANDALONE_FAILS = 2` 次（30 分钟一轮 ≈ 1 小时，熬过抖动又不至于停一天），只进一次、不刷日志 |
+| 手动 | `POST /cloud/standalone {action:'on'}` |
+
+| 退场 | 条件 |
+|---|---|
+| 自动 | 某轮同步通了且两边改动判清（见 8.3），由 `converge()` 退出 |
+| 手动 | `POST /cloud/standalone {action:'off'}` —— 但**有 pending 冲突时返回 409**，设备文件一个字节不动 |
+
+> 409 这条是必须的：退出独立运行会清掉 `pendingKv`，而 `baseline` 还停在进入独立运行前那份，
+> 紧跟的 `reconcile()` 就会把这批本地改动当成普通改动直接推上云 —— 等于替用户选了「用本机」。
+> 所以「没点之前不推也不拉」这条承诺，是靠这道前置检查守住的。
+
+### 8.3 恢复时的冲突判定（`converge()`）
+
+独立运行期间探测轮用 `syncRound({applyRemote:false})`：**只把包读回来，不落地**。
+否则云端那份先落到本机，就等于替用户选了云端。落地与否由判定结果决定：
+
+| 本地改动 | 云端改动 | 处理 |
+|---|---|---|
+| 空 | 空 | 直接退出独立运行 |
+| 有 | 空 | 本地值推上去（单向），退出 |
+| 空 | 有 | `applyKV(remote)` 落地（单向），退出 |
+| 有 | 有 | **谁也不动谁**：本地改动钉进 `conflict.pendingKv`，本机继续独立运行，等用户选 |
+
+有待选冲突时再同步只探测、不判 —— 否则下一轮会判成「只有本地改动 → 本地赢」，把冲突煮没了。
+
+### 8.4 `POST /cloud/conflict {choice:'local'|'cloud'|'newest'}`
+
+| choice | 做什么 |
+|---|---|
+| `local` | `pendingKv` 全量推上去，云端被覆盖 |
+| `cloud` | `pullAll(0)` 拉全量 `applyKV` 覆盖本机 |
+| `newest` | 逐 path 并集比 `t`，大者胜：本地胜的推上去、云端胜的落下来 |
+
+三种都只碰「配置 / 人设 / 账号备注」这些云端同源的路径；密钥文件与快爆登录态不在 KV 里，
+`applyKV` 从不写它们。完成后：baseline = 新快照、清 conflict、退出独立运行。
+
+注意 `newest` 里 `pullAll` 已经把云端那份落盘了，**本地胜出的值必须再写回本机一次**，
+否则本地赢的那份反而被覆盖成旧值。
+
+### 8.5 接口
+
+```
+GET  /dsh-hykb/api/cloud   -> 追加 standalone:{on,since,reason,failStreak} 与 conflict:{pending,at,localCount,remoteCount}
+POST /dsh-hykb/api/cloud/standalone {action:'on'|'off'}  -> 200 {ok,note,standalone,conflict,account,sync,lease,device}
+                                                           有 pending 冲突且 action=off -> 409
+POST /dsh-hykb/api/cloud/conflict   {choice}             -> 200 {ok,note,summary:{pushed,pulled},...}
+                                                           无待选冲突 -> 400
+```
+
+### 8.6 客户端
+
+- 同步 pill：`独立运行 · 云端连不上`（auto）/ `独立运行 · 手动`（manual）；主备 pill 同期间显示「独立运行中，不再等租约」。
+- 云同步段：`立即断开云端（独立运行）` 与 `重新连接` 二选一，断开前二次确认，文案写明「不退出登录，云同步仍在」。
+- 冲突提示条：`conflict.pending` 时**账号区置顶**（收起态也可见 —— 要人做决定的东西不藏在折叠体里），
+  正文「当前方案与云端不一致，使用哪种方案？」+ [用本机][用云端][逐字段取新] + 小字「你决定前，本机继续独立运行，不会推也不会拉。」
+- 有 pending 冲突时「重新连接」禁用，说明文案改为「先在上面选一边」。
+
+**回归测试**：`node --test tests/cloud-standalone.test.mjs`（14 条）。
+

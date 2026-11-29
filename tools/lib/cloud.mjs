@@ -62,6 +62,30 @@ export function readDevice() {
     createdAt: Number(raw.createdAt) || 0,
     // offAckAt：已经消费过的下线标记时间。同一份标记不重复生效。
     offAckAt: Number(raw.offAckAt) || 0,
+    // standalone：独立的运行态。云端连不上时本机不能陪着停机（回帖/刷帖都是本机在干活），
+    // 所以连续失败到阈值就转「独立运行」——只是不等租约、照常尝试同步，角色 role 一个字节都不动。
+    standalone: readStandalone(raw.standalone),
+    // conflict：独立运行期间两边都改过，先把本地改动钉住、谁也不动，等用户选。
+    // 缺省不存在（undefined），这样界面上一眼就能看出「没有冲突这回事」。
+    conflict: isObj(raw.conflict) && raw.conflict.pending ? readConflict(raw.conflict) : undefined,
+  }
+}
+
+/** 独立运行态：字段写坏/缺省一律回「没开」，免得一个坏字段把本机卡在独立运行里。 */
+function readStandalone(raw) {
+  const on = isObj(raw) && raw.on === true
+  const reason = isObj(raw) && (raw.reason === 'auto' || raw.reason === 'manual') ? raw.reason : ''
+  return { on, since: isObj(raw) ? Number(raw.since) || 0 : 0, reason }
+}
+
+/** 冲突态：只认 pending 为真的那一份，其余字段各自兜底。 */
+function readConflict(raw) {
+  return {
+    pending: raw.pending === true,
+    at: Number(raw.at) || 0,
+    localCount: Number(raw.localCount) || 0,
+    remoteCount: Number(raw.remoteCount) || 0,
+    pendingKv: normalizeKv(raw.pendingKv),
   }
 }
 
@@ -100,6 +124,50 @@ export function writeDeviceRole(role) {
   fs.writeFileSync(deviceFile(), JSON.stringify(next, null, 2) + '\n', { mode: 0o600 })
   harden(deviceFile())
   return readDevice()
+}
+
+/** 设备文件是「本机身份 + 本机姿态」的唯一一份：角色 / 下线标记 / 独立运行 / 冲突都在这里。
+ *  所以只留一个写入口 —— 四个写者各写各的键，谁也别重造整份对象（漏一个键就是丢状态）。 */
+function writeDevice(next) {
+  const cur = readJson(deviceFile())
+  const merged = {
+    ...cur,
+    id: next.id || cur.id || ensureDevice().id,
+    name: next.name || cur.name || ensureDevice().name,
+    role: next.role === 'primary' ? 'primary' : (next.role === 'off' ? 'off' : 'secondary'),
+    createdAt: Number(next.createdAt) || Date.now(),
+    offAckAt: Number(next.offAckAt) || 0,
+    standalone: readStandalone(next.standalone),
+  }
+  // 冲突要显式覆盖：不清掉的话，上一次的 pending 会跟着 cur 一起被写回去，用户选了也还在
+  if (isObj(next.conflict) && next.conflict.pending) merged.conflict = readConflict(next.conflict)
+  else delete merged.conflict
+  ensureDir(path.dirname(deviceFile()))
+  fs.writeFileSync(deviceFile(), JSON.stringify(merged, null, 2) + '\n', { mode: 0o600 })
+  harden(deviceFile())
+  return readDevice()
+}
+
+/**
+ * 写独立运行态。on=false 时顺手清掉冲突：两边都已对齐，留着 pendingKv 只会让下一轮又弹一次。
+ * @param {{ on:boolean, reason?:'auto'|'manual', since?:number, dropConflict?:boolean }} next
+ */
+export function writeDeviceStandalone({ on, reason = 'manual', since = 0, dropConflict = false } = {}) {
+  const cur = readJson(deviceFile())
+  const stamp = since || Date.now()
+  const base = { ...cur, standalone: { on: on === true, since: on === true ? stamp : 0, reason: on === true ? (reason === 'auto' ? 'auto' : 'manual') : '' } }
+  // 冲突只在「还独立运行着」时有意义：退出独立运行就一并清掉
+  if (dropConflict || on !== true) delete base.conflict
+  return writeDevice(base)
+}
+
+/** 写冲突态；conflict 传 null 表示清空。 */
+export function writeDeviceConflict(conflict) {
+  const cur = readJson(deviceFile())
+  const base = { ...cur }
+  if (isObj(conflict) && conflict.pending) base.conflict = readConflict(conflict)
+  else delete base.conflict
+  return writeDevice(base)
 }
 
 /** 记下「已经消费过的下线标记」，同一个 at 不再重复生效（对端写标记 / 本机写标记都会调）。 */
@@ -601,7 +669,7 @@ export async function pullAll(since = 0) {
  * 定时轮和「立即同步」按钮都走这里；手动同步不做节流。
  * kv 给了就按字段级后写覆盖推上去，不给就只拉。
  */
-export async function syncRound({ since = 0, kv = null, deviceId = '', deviceName = '', role = 'secondary' } = {}) {
+export async function syncRound({ since = 0, kv = null, deviceId = '', deviceName = '', role = 'secondary', applyRemote = true } = {}) {
   const a = readAccount()
   if (!a.username || !a.token) throw new Error('还没登录快爆Pro账号')
   const picked = String(role || '')
@@ -619,7 +687,9 @@ export async function syncRound({ since = 0, kv = null, deviceId = '', deviceNam
   }
   const data = await apiCall('/plugin/sync', { method: 'POST', token: a.token, body })
   const remote = normalizeKv(data.kv)
-  if (Object.keys(remote).length) applyKV(remote)
+  // applyRemote=false 只给「独立运行探测轮」用：那时候远端改动还没判完谁赢谁输，
+  // 先落到本机就等于替用户选了云端；只把包读回来，落不落由调用方决定。
+  if (applyRemote && Object.keys(remote).length) applyKV(remote)
   const aux = ingestAux(remote)
   writeAccount({ ...a, lastSyncAt: Date.now(), lastSyncDir: body.kv ? 'push' : 'pull', cloudUpdatedAt: Number(data.now) || Date.now() })
   let maxT = Math.max(0, Number(since) || 0)

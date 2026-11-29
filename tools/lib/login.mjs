@@ -1,5 +1,5 @@
 // 扫码登录：完全照抄 login_e1.js 的 QRLogin 状态机，但不需要浏览器。
-import { qrCreate, qrPoll, qrAuthCallback } from './hykb-api.mjs'
+import { qrCreate, qrPoll, qrAuthCallback, qrErrorText } from './hykb-api.mjs'
 import { saveCredFor, deriveCred } from './cred.mjs'
 import { registerAccount, setActiveAccount } from './profiles.mjs'
 
@@ -13,7 +13,7 @@ export async function login({ onQr, onPhase, timeoutSec = 300 } = {}) {
   const jar = new Map()
   const first = await qrCreate()
   if (first.data.code !== 100 || !first.data.result?.qrcode) {
-    throw new Error('取二维码失败：' + JSON.stringify(first.data).slice(0, 200))
+    throw new Error(qrErrorText(first.data))
   }
   const qrcode = first.data.result.qrcode
   for (const [k, v] of Object.entries(first.cookies)) jar.set(k, v)

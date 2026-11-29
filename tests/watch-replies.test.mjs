@@ -1,4 +1,4 @@
-// 「回复我的」+ 假@兜底 两类源的离线测试：开关、时限、落点、游标、去重键。
+// 「回复我的」源的离线测试：开关、时限、落点、去重键。
 // fetch 全换桩，对平台 0 次真请求；seen / 台账落在临时 HOME 里，不碰真实数据。
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
@@ -48,7 +48,7 @@ globalThis.fetch = async (url, init = {}) => {
 after(() => { globalThis.fetch = realFetch; fs.rmSync(home, { recursive: true, force: true }) })
 
 const W = await import('../tools/lib/watch.mjs')
-const { collect, evaluate, keyOf, forgetTopics, replyAgeMin, replyTargetOf, replyTypeOn, mineTopics, sidOf, tick } = W
+const { collect, evaluate, keyOf, forgetTopics, replyAgeMin, replyTargetOf, replyTypeOn, sidOf, tick } = W
 
 /* ── 通知夹具：字段照真实返回抄（from_info 是富文本，to_info 是我那条） ── */
 const notice = (over = {}) => ({
@@ -59,21 +59,20 @@ const notice = (over = {}) => ({
   ...over,
 })
 const N102 = notice()
-const N101 = notice({ type: '101', id: 9002, rid: '27119609', to_rid: '0', msg_type: '回复你的帖子', from_info: '@nanhua 总结一下', from_nickname: '哈基酩', from_uid: '179616435' })
+const N101 = notice({ type: '101', id: 9002, rid: '27119609', to_rid: '0', msg_type: '回复你的帖子', from_info: '<kb-contact data-id="41227777"/>总结一下', from_nickname: '哈基酩', from_uid: '179616435' })
 const N103 = notice({ type: '103', id: 9003, tid: '9288290', rid: '27119050', to_rid: '14890310', reply_id: '27119050', msg_type: '回复你的回复', from_info: '没事，你们都是论坛的大肥鱼', from_nickname: '还是不吃香菜', from_uid: '99096916' })
 const N102_OLD = notice({ id: 9004, time: '13小时前' })          // 780 分钟 > 720
 const N102_DEL = notice({ id: 9005, del_status: 1, from_info: '该内容已删除' })
-const N101_OLD = notice({ type: '101', id: 9006, time: '11-01', rid: '27094981', to_rid: '0', from_info: '@nanhuhu 总结一下' })
+const N101_OLD = notice({ type: '101', id: 9006, time: '11-01', rid: '27094981', to_rid: '0', from_info: '<kb-contact data-id="41227777"/>总结一下' })
 
 const F = () => ({ allowUsers: [], denyUsers: [], allowForums: [], denyForums: [], allowTopics: [], denyTopics: [] })
 const cfgOf = (over = {}) => ({
   listen: {
-    allDay: true, oncePerPerson: true, triggerMode: 'both', maxTopicsPerTick: 6, maxRepliesPerTick: 3,
+    allDay: true, oncePerPerson: true, maxTopicsPerTick: 6, maxRepliesPerTick: 3,
     forum: { enabled: false, items: [], ...F() },
     topic: { enabled: false, items: [], floors: true, comments: true, ...F() },
     atme: { enabled: false, ...F() },
     replies: { enabled: true, onFloor: true, onComment: true, onPost: false, maxAgeMin: 720, ...F() },
-    scanMine: { enabled: false, maxTopicsPerTick: 2 },
     at: { enabled: true, items: [], forums: [], ...F() },
     ...over,
   },
@@ -280,7 +279,8 @@ test('evaluate：replied 视为已触发，via=reply，其余闸照旧', async (
 test('evaluate：其它源的触发口径一点没动', () => {
   const floor = { source: 'topic', kind: 'floor', sectionId: '23064', topicId: '9', floorId: '7', uid: '22222', nickname: '路人', content: '路过看看' }
   assert.equal(evaluate(cfgOf(), floor, ME).why, 'no-trigger')
-  assert.equal(evaluate(cfgOf(), { ...floor, content: '@nanhua 在吗' }, ME).action, 'reply')
+  assert.equal(evaluate(cfgOf(), { ...floor, content: '@nanhua 在吗' }, ME).why, 'no-trigger')
+  assert.equal(evaluate(cfgOf(), { ...floor, content: '<kb-contact data-id="41227777"/>在吗' }, ME).action, 'reply')
   const noticeTag = { ...floor, source: 'atme', content: '<kb-contact data-id="41227777"/>' }
   assert.deepEqual(evaluate(cfgOf({ atme: { enabled: true, ...F() } }), noticeTag, ME), { action: 'reply', why: 'at', via: 'notice' })
   assert.equal(evaluate(cfgOf(), noticeTag, ME).why, 'atme-off')
@@ -304,109 +304,29 @@ test('通知类去重键是 n:<type>:<noticeId>，forgetTopics 不会删它', ()
   assert.deepEqual(Object.keys(after.replies).sort(), ['n:102:9001', 'n:103:9003'])
 })
 
-/* ── ⑥ 假@扫描：游标轮转、每轮上限、关掉零额外读 ── */
+/* ── ⑥ 纯文本「@昵称」不再触发：帖子源照旧扫，判定一律 no-trigger ── */
 
-const seedTopics = (n) => {
+test('纯文本 @ 不再触发，富文本 <kb-contact> 照旧触发', async () => {
   for (const t of Object.keys(topics)) delete topics[t]
-  for (let i = 1; i <= n; i++) {
-    const tid = 't' + i
-    topics[tid] = {
-      topic: { id: tid, title: '帖' + i, sid: '23064', section: { title: '生活区' }, content: '正文' },
-      replies: [{
-        id: 'r' + i, uid: '2000' + i, user: { nickname: '路人' + i }, position: 1,
-        content: i === 1 ? '@nanhua 这帖在说你' : '随便看看',
-        comment: { info: [{ id: 'c' + i, uid: '300' + i, user: { nickname: '楼中楼' + i }, content: i === 1 ? '@nanhua 楼中楼喊你' : '嗯' }] },
-      }],
-    }
+  topics['t1'] = {
+    topic: { id: 't1', title: '纯文本', sid: '23064', section: { title: '生活区' } },
+    replies: [{ id: 'r1', uid: '20001', user: { nickname: '路人1' }, position: 1, content: '@nanhua 这帖在说你' }],
   }
-}
-const seenOf = (n) => {
-  const replies = {}
-  for (let i = 1; i <= n; i++) replies['t:t' + i] = { at: 1 }
-  return { replies, persons: {} }
-}
-const scanCfg = (over = {}) => cfgOf({ replies: { ...cfgOf().listen.replies, enabled: false }, scanMine: { enabled: true, maxTopicsPerTick: 2, ...over } })
-
-test('假@扫描：每轮只读 maxTopicsPerTick 帖，游标轮转覆盖全部', async () => {
-  seedTopics(5)
-  const seen = seenOf(5)
-  assert.deepEqual(mineTopics(seen).sort(), ['t1', 't2', 't3', 't4', 't5'])
-
-  let mark = 0
-  const round = async () => {
-    mark = calls.length
-    const cands = await collect(scanCfg(), { seen })
-    const read = detailTids(mark)
-    const mineCands = cands.filter((c) => c.source === 'mine')
-    return { read, mineCands }
+  topics['t2'] = {
+    topic: { id: 't2', title: '富文本', sid: '23064', section: { title: '生活区' } },
+    replies: [{ id: 'r2', uid: '20002', user: { nickname: '路人2' }, position: 1, content: '<kb-contact data-id="41227777" data-value="@nanhua"/>这帖在说你' }],
   }
-
-  const r1 = await round()
-  assert.deepEqual(r1.read, ['t1', 't2'])
-  assert.equal(seen.__scanCursor, 2)
-  const r2 = await round()
-  assert.deepEqual(r2.read, ['t3', 't4'])
-  assert.equal(seen.__scanCursor, 4)
-  const r3 = await round()
-  assert.deepEqual(r3.read, ['t5', 't1'])          // 到底后从头接上
-  assert.equal(seen.__scanCursor, 1)
-
-  // 命中纯文本 @：楼层一条 + 楼中楼一条，via 是 plain，且判定为要回
-  assert.deepEqual(r1.mineCands.map((c) => [c.kind, c.topicId, c.floorId, c.commentId]), [['floor', 't1', 'r1', ''], ['comment', 't1', 'r1', 'c1']])
-  assert.equal(evaluate(scanCfg(), r1.mineCands[0], ME).via, 'plain')
-  assert.equal(evaluate(scanCfg(), r1.mineCands[1], ME).action, 'reply')
-  // at.items 只是「额外要盯的帖子」，不该把假@扫描挡掉
-  assert.equal(evaluate(cfgOf({ replies: { ...cfgOf().listen.replies, enabled: false }, scanMine: { enabled: true, maxTopicsPerTick: 2 }, at: { ...cfgOf().listen.at, items: [{ id: 'nope' }] } }), r1.mineCands[0], ME).action, 'reply')
-})
-
-test('游标存独立字段，不进 seen.replies', async () => {
-  seedTopics(3)
-  const seen = seenOf(3)
   notices = []
-  await collect(scanCfg(), { seen })
-  assert.equal(seen.__scanCursor, 2)
-  assert.deepEqual(Object.keys(seen.replies).sort(), ['t:t1', 't:t2', 't:t3'])
-})
-
-test('scanMine 关掉时零额外读', async () => {
-  seedTopics(5)
-  calls.length = 0
-  const cands = await collect(cfgOf({ replies: { ...cfgOf().listen.replies, enabled: false }, scanMine: { enabled: false, maxTopicsPerTick: 2 } }), { seen: seenOf(5) })
-  assert.equal(cands.length, 0)
-  assert.equal(calls.length, 0)                  // 一个请求都不该发
-  // 扫到之后配置被关掉的那一轮：判定兜住
-  const c = { source: 'mine', kind: 'floor', sectionId: '23064', topicId: 't1', floorId: 'r1', uid: '20001', nickname: '路人1', content: '@nanhua 在吗' }
-  assert.equal(evaluate(cfgOf({ scanMine: { enabled: false } }), c, ME).why, 'scanMine-off')
-})
-
-test('发帖台账里的帖也算「我参与过的帖」', async () => {
-  fs.writeFileSync(path.join(home, '.hykb-ai', 'posts.json'), JSON.stringify([{ title: '日报', picks: ['9266632', '9260608'] }]))
-  try {
-    const seen = { replies: { 't:9290031': { at: 1 } }, persons: {} }
-    assert.deepEqual(mineTopics(seen), ['9290031', '9266632', '9260608'])
-  } finally {
-    fs.rmSync(path.join(home, '.hykb-ai', 'posts.json'), { force: true })
-  }
-  // 台账坏了也不许抛
-  fs.writeFileSync(path.join(home, '.hykb-ai', 'posts.json'), '{坏掉的 JSON')
-  try { assert.deepEqual(mineTopics({ replies: {} }), []) } finally { fs.rmSync(path.join(home, '.hykb-ai', 'posts.json'), { force: true }) }
-})
-
-test('两类新源全关：候选与判定和现在完全一致', async () => {
-  seedTopics(5)
-  notices = [N102, N103]
-  calls.length = 0
-  const cfg = cfgOf({ replies: { ...cfgOf().listen.replies, enabled: false }, scanMine: { enabled: false, maxTopicsPerTick: 2 } })
-  const cands = await collect(cfg, { seen: seenOf(5) })
-  assert.equal(cands.length, 0)
-  assert.equal(calls.length, 0)
-  const on = cfgOf({ replies: { ...cfgOf().listen.replies, enabled: false }, scanMine: { enabled: false, maxTopicsPerTick: 2 }, atme: { enabled: true, ...F() } })
-  assert.equal(evaluate(on, { source: 'atme', kind: 'floor', sectionId: '23064', topicId: '9', floorId: '7', uid: '22222', nickname: '路人', content: '随便' }, ME).via, 'notice')
-  // 假@扫描的候选照旧要真的命中 @ 才回
-  const scanOn = cfgOf({ replies: { ...cfgOf().listen.replies, enabled: false }, scanMine: { enabled: true, maxTopicsPerTick: 2 } })
-  const mineCand = { source: 'mine', kind: 'floor', sectionId: '23064', topicId: '9', floorId: '7', uid: '22222', nickname: '路人' }
-  assert.equal(evaluate(scanOn, { ...mineCand, content: '没有提到人' }, ME).why, 'no-trigger')
-  assert.equal(evaluate(scanOn, { ...mineCand, content: '@nanhua 在吗' }, ME).action, 'reply')
+  const cfg = cfgOf({
+    replies: { ...cfgOf().listen.replies, enabled: false },
+    topic: { ...cfgOf().listen.topic, enabled: true, items: [{ id: 't1' }, { id: 't2' }] },
+  })
+  const cands = await collect(cfg)
+  const t1 = cands.find((c) => c.topicId === 't1')
+  const t2 = cands.find((c) => c.topicId === 't2')
+  assert.equal(evaluate(cfg, t1, ME).why, 'no-trigger')
+  assert.equal(evaluate(cfg, t2, ME).via, 'rich')
+  assert.equal(evaluate(cfg, t2, ME).action, 'reply')
 })
 
 /* ── ⑦ 板块号：topic.sid 常常是空的，值在楼层上 ── */
@@ -421,14 +341,14 @@ test('sidOf：topic.sid 优先，其次本楼层，其次任意楼层，都没�
   assert.equal(sidOf(null, [null, { id: 'r9' }]), '')                // 脏数据不抛
 })
 
-test('sectionId：帖子源与假@源在 topic.sid 为空时都取楼层上的 sid', async () => {
+test('sectionId：帖子源在 topic.sid 为空时取楼层上的 sid', async () => {
   for (const t of Object.keys(topics)) delete topics[t]
   topics['9200001'] = {
     // 真数据的形状：topic.sid 缺席，板块号只在 reply[].sid 上
     topic: { id: '9200001', title: '没有 sid 的帖', section: { title: '生活区' } },
     replies: [{
-      id: 'r1', sid: '23064', uid: '20001', user: { nickname: '路人' }, position: 1, content: '@nanhua 在吗',
-      comment: { info: [{ id: 'c1', uid: '30001', user: { nickname: '楼中楼' }, content: '@nanhua 楼里喊你' }] },
+      id: 'r1', sid: '23064', uid: '20001', user: { nickname: '路人' }, position: 1, content: '<kb-contact data-id="41227777"/>在吗',
+      comment: { info: [{ id: 'c1', uid: '30001', user: { nickname: '楼中楼' }, content: '<kb-contact data-id="41227777"/>楼里喊你' }] },
     }],
   }
   // 帖子源（楼层 + 楼中楼都过这一处）
@@ -438,12 +358,7 @@ test('sectionId：帖子源与假@源在 topic.sid 为空时都取楼层上的 s
   }))).filter((c) => c.source === 'topic')
   assert.deepEqual(fromTopic.map((c) => c.kind).sort(), ['comment', 'floor'])
   assert.ok(fromTopic.every((c) => c.sectionId === '23064'))
-
-  // 假@源
-  const seen = { replies: { 't:9200001': { at: 1 } }, persons: {} }
-  const fromMine = (await collect(scanCfg(), { seen })).filter((c) => c.source === 'mine')
-  assert.ok(fromMine.length >= 1)
-  assert.ok(fromMine.every((c) => c.sectionId === '23064'))
+  assert.ok(fromTopic.every((c) => evaluate(cfgOf(), c, ME).via === 'rich'))
 
   // 103 那一支与它们同源：定位到的 fid 也是这个 23064
   seedNoticeTopic()

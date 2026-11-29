@@ -33,7 +33,6 @@ export function widen(cfg) {
   L.allDay = true
   L.intervalSec = 30
   L.oncePerPerson = false
-  L.triggerMode = 'both'
   L.maxTopicsPerTick = Math.max(6, Number(L.maxTopicsPerTick) || 0)
   L.maxRepliesPerTick = 10
 

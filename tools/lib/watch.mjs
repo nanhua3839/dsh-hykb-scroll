@@ -1,6 +1,6 @@
-// 监听引擎：六类监听源 + 白黑名单 + 去重冷却 + AI 回复，全部在这里。
+// 监听引擎：五类监听源 + 白黑名单 + 去重冷却 + AI 回复，全部在这里。
 //
-// 六类源：
+// 五类源：
 //   ① forum   —— 填板块 id，扫这个板块的最新帖子（按最后回复时间倒序的第一页）
 //   ② topic   —— 填帖子 id/链接，扫这帖的主楼层和楼中楼
 //   ③ atme    —— @ 我：消息中心的 mode=3 通知列表（全站唯一能拿到「谁 @ 了我」明细的地方），
@@ -8,11 +8,9 @@
 //   ④ at      —— 对 ①②③ 扫到的内容统一做「算不算叫我」的收窄，也能单独指定范围
 //   ⑤ replied —— 回复我的：消息中心的 mode=1 通知（101/102/103）。通知自带 tid / rid / to_rid
 //                和对方那句话：101/102 零额外读帖，只有 103 为一帖多读一次（回进楼中楼要板块号）
-//   ⑥ mine    —— 假 @ 兜底：平台不为正文里的纯文本「@昵称」发任何通知，只能自己扫
-//                「我参与过的帖」，每轮按游标轮转读几个
 //
 // 触发条件（满足任一）：
-//   · 内容 @ 我（富文本 kb-contact 或纯文本 @昵称，判据在 trigger.mjs）
+//   · 内容里 @ 我（富文本 kb-contact，判据在 trigger.mjs）
 //   · 平台通知说有人 @ 我 / 回了我（③⑤：这两类不再拿正文匹配一遍）
 //   · 作者是 owner（大号）—— 这就是「大号发帖/回帖 → 小号接话」的主场景
 //
@@ -31,7 +29,6 @@ import { gate as maskwordGate } from './maskword.mjs'
 import { findRepeat, rememberSaid } from './dedupe.mjs'
 import { parseKbTime, kbTimeText } from './timefmt.mjs'
 import { record as recordHistory } from './history.mjs'
-import { loadPostLog } from './post.mjs'
 
 const strip = (h) => String(h || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim()
 const num = (v) => (Number.isFinite(Number(v)) ? Number(v) : 0)
@@ -274,31 +271,10 @@ export async function locateComment(tid, n, cache, { log = () => {} } = {}) {
 }
 
 /**
- * 「我参与过的帖」：监听记录里出现过的帖子（t:/f:/c: 三种键的第二段）+ 发帖台账里点到过的帖。
- * 台账里没有「我自己那篇帖的 id」（平台发帖接口不回 id），只有 picks，所以两者都收 ——
- * 那份清单里的帖本来也都是我读过、写过日报的。文件读不到就当没有，不许抛。
- */
-export function mineTopics(seen) {
-  const ids = new Set()
-  for (const k of Object.keys(seen?.replies || {})) {
-    const parts = String(k).split(':')
-    if (!LISTEN_KEY_PREFIX.has(parts[0]) || parts.length < 2) continue
-    if (parts[1]) ids.add(String(parts[1]))
-  }
-  for (const p of loadPostLog()) {
-    if (!p || typeof p !== 'object') continue
-    if (p.topicId) ids.add(String(p.topicId))
-    for (const id of p.picks || []) if (id) ids.add(String(id))
-  }
-  return [...ids]
-}
-
-/**
- * 把六类源的当前内容扫成候选列表。只读，不发任何东西。
- * @param {object} [opts.seen] 传进来就顺手推进假@扫描的游标（由调用方决定要不要落盘）
+ * 把五类源的当前内容扫成候选列表。只读，不发任何东西。
  * @returns {Promise<Array>} 候选事件
  */
-export async function collect(cfg, { log = () => {}, seen = null } = {}) {
+export async function collect(cfg, { log = () => {} } = {}) {
   const out = []
   const L = cfg.listen || {}
   const me = { uid: cfg.self?.uid || '', nickname: cfg.self?.name || '' }
@@ -498,65 +474,6 @@ export async function collect(cfg, { log = () => {}, seen = null } = {}) {
     log('[topic] ' + (topic.title || item.id) + ' 楼层 ' + replies.length + '，楼中楼 ' + replies.reduce((n, r) => n + (r.comment?.info?.length || 0), 0))
   }
 
-  /* ⑥ 假 @ 兜底：正文里的纯文本「@昵称」平台不发通知，只能自己读帖找。
-     范围是我参与过的帖，每轮按游标轮转读 maxTopicsPerTick 帖 —— 一次把几百个历史帖
-     全读一遍会把读额度（600/时）在几分钟内烧光，轮转才能长期扫。 */
-  const SC = L.scanMine || {}
-  if (SC.enabled) {
-    const list = mineTopics(seen)
-    const cap = Math.max(1, Number(SC.maxTopicsPerTick) || 2)
-    if (!list.length) {
-      log('[mine] 还没有参与过的帖可扫（等监听记录 / 发帖台账攒起来）')
-    } else {
-      const start = Math.max(0, Number(seen && seen.__scanCursor) || 0) % list.length
-      const picked = []
-      for (let i = 0; i < Math.min(cap, list.length); i++) picked.push(list[(start + i) % list.length])
-      // 游标只记位置，不写进 seen.replies —— 那是去重记录，混进去会被 forgetTopics 之类的逻辑误伤。
-      if (seen) seen.__scanCursor = (start + picked.length) % list.length
-      log('[mine] 参与过的帖 ' + list.length + ' 个，本轮读 ' + picked.length + ' 个（游标 ' + start + '→' + (start + picked.length) % list.length + '，上限 maxTopicsPerTick=' + cap + '）')
-      for (const tid of picked) {
-        const j = await topicDetail(tid, { sort: 2 })
-        if (j.code !== 100) { log('[mine] ' + tid + ' 读失败 ' + j.code + ' ' + (j.msg || '')); continue }
-        const topic = j.result?.topic || {}
-        const replies = j.result?.reply || []
-        let hits = 0
-        let floors = 0
-        for (const r of replies) {
-          floors++
-          const rows = [{
-            kind: 'floor', commentId: '', floorId: String(r.id), position: r.position,
-            uid: String(r.uid), nickname: r.user?.nickname || r.uid, content: r.content || '',
-          }]
-          for (const x of (r.comment?.info || [])) {
-            floors++
-            rows.push({
-              kind: 'comment', commentId: String(x.id), floorId: String(r.id), position: r.position,
-              uid: String(x.uid), nickname: x.user?.nickname || x.uid, content: x.content || '',
-            })
-          }
-          for (const row of rows) {
-            const trig = matchTrigger(row.content, me, L.triggerMode)
-            if (!trig.hit) continue
-            hits++
-            out.push({
-              source: 'mine', kind: row.kind,
-              sectionId: sidOf(topic, replies, row.floorId), sectionTitle: topic.section?.title || '',
-              topicId: tid, topicTitle: topic.title || '',
-              floorId: row.floorId, commentId: row.commentId, position: row.position,
-              uid: row.uid, nickname: row.nickname,
-              content: row.content, timeStr: '',
-              ...flagsOf(topic),
-              topic, replies,
-            })
-            log('[mine] ' + tid + ' ' + row.kind + ' ' + row.floorId + (row.commentId ? '/' + row.commentId : '')
-              + ' 命中 ' + trig.via + ' ' + row.nickname + '：' + strip(row.content).slice(0, 40))
-          }
-        }
-        log('[mine] ' + (topic.title || tid) + ' 楼层 ' + replies.length + '，楼层+楼中楼 ' + floors + ' 条，命中 ' + hits + ' 条')
-      }
-    }
-  }
-
   return out
 }
 
@@ -576,7 +493,6 @@ export function evaluate(cfg, cand, me) {
     if (R.enabled === false) return { action: 'skip', why: 'replies-off' }
     if (!replyTypeOn(R, cand.noticeType)) return { action: 'skip', why: 'replies-off-' + cand.noticeType }
   }
-  if (cand.source === 'mine' && L.scanMine?.enabled === false) return { action: 'skip', why: 'scanMine-off' }
 
   // 创作/官方内容不接话：三类独立开关，官方还能按人放行/强制跳过。
   // 放在触发判定之前 —— 这类内容连 AI 都不该被叫起来，也省一次模型调用。
@@ -589,20 +505,17 @@ export function evaluate(cfg, cand, me) {
   if (!guard.ok) return { action: 'refuse', why: guard.why, cat: guard.cat }
 
   // 触发条件只有一个：内容里 @ 我。作者是大号不等于叫我，不能凭这个就回。
-  // atme / replied 例外：平台的通知本身就是「有人叫了你」，再拿正文匹配一遍反而会被
-  // triggerMode='plain'（只认文字 @）挡掉 —— 富文本里的 @ 是 <kb-contact> 标签，不是字面 @。
+  // atme / replied 例外：平台的通知本身就是「有人叫了你」，不再拿正文匹配一遍。
   const isNotice = cand.source === 'atme' || cand.source === 'replied'
   const trig = isNotice
     ? { hit: true, via: cand.source === 'replied' ? 'reply' : 'notice' }
-    : matchTrigger(cand.content, me, cfg.listen?.triggerMode)
+    : matchTrigger(cand.content, me)
   if (!trig.hit) return { action: 'skip', why: 'no-trigger' }
   const byOwner = ownerUid && String(cand.uid) === ownerUid
 
   // 内容本身的筛选（板块 / 帖子）先过一遍，避免对不想看的地方做任何动作。
-  // source 名与配置键不同名的两类要对一下：replied → listen.replies、mine → listen.scanMine。
-  const group = cand.source === 'replied' ? (L.replies || {})
-    : cand.source === 'mine' ? (L.scanMine || {})
-    : (L[cand.source] || {})
+  // source 名与配置键不同名的要对一下：replied → listen.replies。
+  const group = cand.source === 'replied' ? (L.replies || {}) : (L[cand.source] || {})
 
   // 主人 @ 我 一律放行：不用加好友、不用进白名单
   if (byOwner) return { action: 'reply', why: 'owner', via: trig.via || null }
@@ -617,9 +530,9 @@ export function evaluate(cfg, cand, me) {
     const t = fa.topic(cand.topicId)
     if (!t.ok) return { action: 'skip', why: 'at-' + t.why }
     // at.items / at.forums 非空 = 只在这些范围里应 @
-    // at.items 对通知源与假@扫描都不生效：那份清单是「额外要盯的帖子」，
-    // 通知本身已经是全站的叫，假@扫的是我自己参与过的帖 —— 拿清单卡它们等于把功能关掉。
-    const listed = !isNotice && cand.source !== 'mine'
+    // at.items 对通知源不生效：那份清单是「额外要盯的帖子」，通知本身已经是全站的叫，
+    // 拿清单卡它等于把功能关掉。
+    const listed = !isNotice
     if (listed && (L.at.items || []).length && !L.at.items.some((x) => String(x.id) === String(cand.topicId))) {
       return { action: 'skip', why: 'at-topic-not-allowed' }
     }
